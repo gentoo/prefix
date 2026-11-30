@@ -597,7 +597,8 @@ src_install() {
 	fi
 
 	# Fix collisions between different slots of Python.
-	rm "${ED}/usr/$(get_libdir)/libpython3$(get_libname)" || die
+	# PREFIX_LOCAL: libpythonX.dylib does not exist, so don't die on absence
+	rm -f "${ED}/usr/$(get_libdir)/libpython3$(get_libname)"
 
 	# Cheap hack to get version with ABIFLAGS
 	local abiver=$(cd "${ED}/usr/include"; echo python*)
