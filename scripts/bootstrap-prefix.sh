@@ -971,6 +971,8 @@ bootstrap_gnu() {
 		# tar really insists on doing iconv stuff, even when it doesn't
 		# work (like on macOS), so force it off
 		sed -i -e '/HAVE_ICONV/d' config.h.in || die
+		# Otherwise failures will occur against acl-2.4.0 on the host, bug #987710
+		myconf+=( "--without-posix-acls" )
 	fi
 
 	# SuSE 11.1 has GNU binutils-2.20, choking on crc32_x86
