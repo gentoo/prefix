@@ -324,9 +324,7 @@ bootstrap_profile() {
 	local profile
 	local profile_linux
 	local profile_ver
-
-	# this function uses ROOT, so it can be overridden in case bootstrap
-	# from stage3 is done via cross-Prefix into stage4
+	local stage="$1"
 
 	# 2.6.32.1 -> 2*256^3 + 6*256^2 + 32 * 256 + 1 = 33955841
 	kver() { uname -r|cut -d- -f1|awk -F. '{for (i=1; i<=NF; i++){s+=lshift($i,(4-i)*8)};print s}'; }
@@ -376,6 +374,7 @@ bootstrap_profile() {
 			;;
 		*64-apple-darwin2[56789])
 			# Tahoe is    26.0  darwin25
+			# Golden Gate 27.0  darwin26
 			rev=${CHOST##*darwin}
 			case ${CHOST%%-*} in
 				x86_64)  arch=x64    ;;
@@ -450,16 +449,16 @@ bootstrap_profile() {
 
 	[[ -n ${PROFILE_BASE}${PROFILE_VARIANT} ]] &&
 	profile=${PROFILE_BASE:-prefix}/${profile#prefix/}${PROFILE_VARIANT:+/${PROFILE_VARIANT}}
-	if [[ -n ${profile} && ! -e ${ROOT}/etc/portage/make.profile ]] ; then
+	if [[ -n ${profile} && ! -e ${stage}/etc/portage/make.profile ]] ; then
 		local fullprofile="${PORTDIR}/profiles/${profile}"
 
-		ln -s "${fullprofile}" "${ROOT}"/etc/portage/make.profile
+		ln -s "${fullprofile}" "${stage}"/etc/portage/make.profile
 		einfo "Your profile is set to ${fullprofile}."
 	fi
 }
 
 bootstrap_profile_stage1() {
-	ROOT="${STAGE1_ROOT}" bootstrap_profile
+	bootstrap_profile "${STAGE1_ROOT}"
 
 	# Use package.use to disable libunwind in the portage tree to be
 	# shared between stage2 and stage3. The hack will be undone during
@@ -485,12 +484,12 @@ setup_base_dirs() {
 	local portroot="${PORTDIR%/*}"
 	local ensure_dirs=(
 		etc{,/portage}
-		usr/{{,s}bin,$(rapx "" lib)}
+		usr/{{,s}bin,$(rapx "$2" lib)}
 		var/tmp
 		var/lib/portage
 		var/log/portage
 		var/db
-		"${portroot#"${ROOT}"/}"
+		"${portroot#"${STAGE3_ROOT}"/}"
 	)
 
 	# create standard dirs
@@ -503,7 +502,8 @@ setup_base_dirs() {
 	# USE=split-usr is disabled in Prefix everywhere (like on vanilla
 	# Gentoo), but provide symlinks for convenience and because Portage
 	# (const.py) hard-references e.g. EPREFIX/bin/bash
-	for x in lib sbin bin; do
+	for x in lib sbin bin $2; do
+		[[ -z ${x} ]] && continue
 		[[ -e ${trgroot}/${x} ]] || ( cd "${trgroot}" && ln -s usr/${x} )
 	done
 }
@@ -519,7 +519,7 @@ bootstrap_tree() {
 
 	[[ -n ${LATEST_TREE_YES} ]] && PV=latest
 
-	setup_base_dirs "${ROOT}"
+	setup_base_dirs "${STAGE3_ROOT}"
 
 	if [[ ! -e ${PORTDIR}/.unpacked ]]; then
 		# latest tree cannot be fetched from mirrors, always have to
@@ -605,7 +605,7 @@ setup_portage_bash() {
 		ln -s bash "${STAGE1_ROOT}"/usr/bin/sh || return 1
 
 	# if we don't have them in our target, provide them from stage1
-	setup_base_dirs "$1"
+	setup_base_dirs "$1" "$2"
 	[[ -x ${1}/usr/bin/bash ]] || \
 		ln -s "${STAGE1_ROOT}"/usr/bin/bash "${1}"/usr/bin/bash || return 1
 	[[ -x ${1}/usr/bin/sh ]] || \
@@ -1506,7 +1506,28 @@ bootstrap_stage_host_gentoo() {
 	[[ -e ${MAKE_CONF_DIR}/0100_bootstrap_prefix_make.conf ]] \
 		|| (bootstrap_setup) || return 1
 
-	setup_portage_bash "${STAGE1_HOST}"
+	setup_portage_bash "${STAGE1_ROOT}"
+}
+
+rap_build_libdirs() {
+	# Host compiler can output a variety of libdirs.  At stage1,
+	# they should be the same as lib.  Otherwise libffi may not be
+	# found by python.  Don't do this when we're using a Gentoo host to
+	# speed up bootstrapping, it should be good, and we shouldn't be
+	# touching the host either.  Bug #927957
+	if is-rap && [[ ! -L "$1" ]] ; then
+		mkdir -p "$1"/usr/lib
+		local libdir
+		for libdir in lib64 lib32 libx32; do
+			if [[ ! -L "$1/usr/${libdir}" ]] ; then
+				if [[ -e "$1/usr/${libdir}" ]] ; then
+					echo "$1/usr/${libdir} should be a symlink to lib"
+					return 1
+				fi
+				ln -s lib "$1"/usr/${libdir}
+			fi
+		done
+	fi
 }
 
 bootstrap_stage1() {
@@ -1628,24 +1649,7 @@ bootstrap_stage1() {
 			;;
 	esac
 
-	# Host compiler can output a variety of libdirs.  At stage1,
-	# they should be the same as lib.  Otherwise libffi may not be
-	# found by python.  Don't do this when we're using a Gentoo host to
-	# speed up bootstrapping, it should be good, and we shouldn't be
-	# touching the host either.  Bug #927957
-	if is-rap && [[ ! -L "${STAGE1_ROOT}" ]] ; then
-		mkdir -p "${STAGE1_ROOT}"/usr/lib
-		local libdir
-		for libdir in lib64 lib32 libx32; do
-			if [[ ! -L "${STAGE1_ROOT}/usr/${libdir}" ]] ; then
-				if [[ -e "${STAGE1_ROOT}/usr/${libdir}" ]] ; then
-					echo "${STAGE1_ROOT}/usr/${libdir} should be a symlink to lib"
-					return 1
-				fi
-				ln -s lib "${STAGE1_ROOT}"/usr/${libdir}
-			fi
-		done
-	fi
+	rap_build_libdirs "${STAGE1_ROOT}"
 
 	# In order to run Portage, it requires GNU variants of the utilities
 	# ebuilds expect to use.  While it is tempting to use the host tools
@@ -2022,6 +2026,7 @@ bootstrap_stage2() {
 	fi
 
 	setup_base_dirs "${STAGE2_ROOT}"
+	rap_build_libdirs "${STAGE2_ROOT}"
 
 	# Portage needs /usr/bin/bash and /usr/bin/sh for its shebang
 	# checks, so ensure we have a symlink to stage1's version if we
@@ -2154,6 +2159,51 @@ bootstrap_stage2() {
 		fi
 	fi
 
+	# cmake has some external dependencies which require autoconf, etc.
+	# unless we only build the buildtool, bug #603012
+	echo "dev-build/cmake -server" >> "${STAGE1_ROOT}"/etc/portage/package.use
+
+	# site-specific overrides to be destroyed after --sync
+	mkdir -p "${STAGE1_ROOT}"/etc/portage/profile/package.use.{force,mask}
+
+	if [[ ${CHOST} == *-solaris* ]] ; then
+		# avoid complexities with the host toolchain not supporting PIE
+		echo "sys-devel/gcc -pie" >> \
+			"${STAGE1_ROOT}"/etc/portage/profile/package.use.force/no-pie
+
+		echo "sys-devel/gcc -pie" >> \
+			"${STAGE1_ROOT}"/etc/portage/profile/package.use
+	fi
+
+	# don't use zstd at this point, the host may not have it installed
+	# and the deps are cmake which adds another hefty set of deps
+	{
+		echo "sys-devel/binutils -zstd"
+		echo "sys-devel/gcc -zstd"
+	} >> "${STAGE1_ROOT}"/etc/portage/profile/package.use.force/no-zstd
+	{
+		echo "sys-devel/binutils zstd"
+		echo "sys-devel/gcc zstd"
+	} >> "${STAGE1_ROOT}"/etc/portage/profile/package.use.mask/no-zstd
+
+	# don't use CET with binutils, we don't know if the host compiler
+	# supports it #936629
+	{
+		echo "sys-devel/binutils -cet"
+	} >> "${STAGE1_ROOT}"/etc/portage/profile/package.use.force/no-cet
+	{
+		echo "sys-devel/binutils cet"
+	} >> "${STAGE1_ROOT}"/etc/portage/profile/package.use.mask/no-cet
+
+	# force GCC to be configured as guest (e.g. using the host's headers
+	# and libraries) because also in RAP we do not have headers here yet
+	{
+		echo "sys-devel/gcc prefix-guest"
+	} >> "${STAGE1_ROOT}"/etc/portage/profile/package.use.force/prefix-guest
+	{
+		echo "sys-devel/gcc -prefix-guest"
+	} >> "${STAGE1_ROOT}"/etc/portage/profile/package.use.mask/prefix-guest
+
 	# Build a basic compiler and portage dependencies in stage2.
 	pkgs=(
 		sys-devel/gnuconfig
@@ -2173,31 +2223,6 @@ bootstrap_stage2() {
 		sys-devel/patch
 		sys-devel/binutils-config
 	)
-
-	# cmake has some external dependencies which require autoconf, etc.
-	# unless we only build the buildtool, bug #603012
-	echo "dev-build/cmake -server" >> "${STAGE1_ROOT}"/etc/portage/package.use
-
-	mkdir -p "${STAGE1_ROOT}"/etc/portage/profile  # site-specific overrides
-	if [[ ${CHOST} == *-solaris* ]] ; then
-		# avoid complexities with the host toolchain
-		echo "sys-devel/gcc -pie" >> \
-			"${STAGE1_ROOT}"/etc/portage/profile/package.use.force
-		echo "sys-devel/gcc -pie" >> "${STAGE1_ROOT}"/etc/portage/package.use
-	fi
-
-	# don't use zstd at this point, the host may not have it installed
-	# don't use CET with binutils, we don't know if the host compiler
-	# supports it #936629
-	{
-		echo "sys-devel/binutils -cet -zstd"
-		echo "sys-devel/gcc -zstd"
-	} >> "${STAGE1_ROOT}"/etc/portage/profile/package.use.force
-	{
-		echo "sys-devel/binutils cet zstd"
-		echo "sys-devel/gcc zstd"
-	} >> "${STAGE1_ROOT}"/etc/portage/profile/package.use.mask
-
 	emerge_pkgs --nodeps "${pkgs[@]}" || return 1
 
 	for pkg in ${linker} ; do
@@ -2206,8 +2231,13 @@ bootstrap_stage2() {
 		emerge_pkgs --nodeps "${pkg}" || return 1
 	done
 
-	# we got a linker now
-	unset BINUTILS_CONFIG_LD
+	if is-rap ; then
+		# update to our linker now
+		export BINUTILS_CONFIG_LD="$(type -P ld)"
+	else
+		# binutils-config will take care of things now
+		unset BINUTILS_CONFIG_LD
+	fi
 
 	# GCC doesn't respect CPPFLAGS because of its own meddling as well
 	# as toolchain.eclass, so provide a wrapper here to force just
@@ -2230,7 +2260,7 @@ bootstrap_stage2() {
 		# GCC apparently drops CPPFLAGS at some point, which makes it
 		# not find things like gmp which we just installed, so force it
 		# to find our prefix
-		EXTRA_ECONF="$(rapx --with-linker-hash-style=both) --with-local-prefix=${ROOT}" \
+		EXTRA_ECONF="$(rapx --with-linker-hash-style=both) --with-local-prefix=${STAGE2_ROOT}" \
 		MYCMAKEARGS="-DCMAKE_USE_SYSTEM_LIBRARY_LIBUV=OFF" \
 		GCC_MAKE_TARGET=all \
 		OVERRIDE_CFLAGS="${CPPFLAGS} ${OVERRIDE_CFLAGS}" \
@@ -2274,10 +2304,6 @@ bootstrap_stage2() {
 				ln -s clang "${CHOST}-clang" && \
 				ln -s clang++ "${CHOST}-clang++" )
 		fi
-	elif ! is-rap ; then
-		# make sure the EPREFIX gcc shared libraries are there
-		mkdir -p "${ROOT}/usr/${CHOST}/lib/gcc"
-		cp "${STAGE2_ROOT}/usr/${CHOST}/lib/gcc"/* "${ROOT}/usr/${CHOST}/lib/gcc"
 	fi
 
 	estatus "finished"
@@ -2320,17 +2346,39 @@ bootstrap_stage3() {
 	cat > "${STAGE3_ROOT}"/etc/env.d/98stage2 <<-EOF
 		PATH="${STAGE2_ROOT}/usr/bin:${STAGE1_ROOT}/usr/bin"
 	EOF
+	# We also include some host PATHs here because we don't have all
+	# utilities yet, this may differ per bootstrap because stage 1 tries
+	# to skip things which are "sufficient" -- this is the host paths as
+	# added by baselayout, but it needs these utilities itself, so we
+	# just take the env file from stage2, and take care not to overwrite
+	# an existing one in case baselayout was already emerged proper
+	[[ -e "${STAGE3_ROOT}"/etc/env.d/99host ]] ||
+		cp "${STAGE2_ROOT}"/etc/env.d/99host "${STAGE3_ROOT}"/etc/env.d/99host
+	# similarly, if baselayout hasn't been installed, Portage needs to
+	# know at least where to find the packages it just installed
+	if [[ ! -e "${STAGE3_ROOT}"/etc/env.d/50baselayout ]] ; then
+		cat > "${STAGE3_ROOT}"/etc/env.d/50baselayout <<- EOF
+			PATH="${STAGE3_ROOT}/usr/bin"
+		EOF
+	fi
+	# create updated profile.env
 	EPREFIX="${STAGE3_ROOT}" \
 	"${STAGE1_ROOT}"/usr/lib/portage/bin/env-update
+
+	# setup a profile
+	[[ -e ${STAGE3_ROOT}/etc/portage/make.profile ]] \
+		|| (bootstrap_profile "${STAGE3_ROOT}") || return 1
+
+	local libdir=$(
+		l="$(portageq envvar "LIBDIR_$(portageq envvar ABI)" 2>/dev/null)"
+		[[ -z ${l} ]] && l=lib
+		echo "${l}"
+	)
 
 	# Portage needs /usr/bin/bash and /usr/bin/sh for its shebang
 	# checks, so ensure we have a symlink to stage1's version if we
 	# don't have one here (normally the case, but may exist on re-start)
-	setup_portage_bash "${STAGE3_ROOT}"
-
-	# setup a profile
-	[[ -e ${STAGE3_ROOT}/etc/portage/make.profile ]] \
-		|| (ROOT="${STAGE3_ROOT}" bootstrap_profile) || return 1
+	setup_portage_bash "${STAGE3_ROOT}" "${libdir}"  # for setup_base_dirs
 
 	# At this point, we should have a proper GCC, and don't need to
 	# rely on the system wrappers.  Let's get rid of them, so that
@@ -2371,22 +2419,15 @@ bootstrap_stage3() {
 			ln -s "python${pyver}${ppf}" "${pef}" )
 	done
 
-	get_libdir() {
-		local l
-		l="$(portageq envvar "LIBDIR_$(portageq envvar ABI)" 2>/dev/null)"
-		[[ -z ${l} ]] && l=lib
-		echo "${l}"
-	}
-
 	# Remember: binutils-config and gcc were built in stage2, so they
 	# are looking for includes and libraries under stage2, *NOT* stage3,
 	# therefore we need to export search paths for stage3 (the final
 	# destination Prefix) here until we've installed the toolchain
 	[[ ${compiler_type} == gcc ]] && \
 		export CPPFLAGS="-isystem ${STAGE3_ROOT}/usr/include"
-	export LDFLAGS="-L${STAGE3_ROOT}/usr/$(get_libdir)"
+	export LDFLAGS="-L${STAGE3_ROOT}/usr/${libdir}"
 	[[ ${CHOST} == *-darwin* ]] || \
-		LDFLAGS+=" -Wl,-rpath=${STAGE3_ROOT}/usr/$(get_libdir)"
+		LDFLAGS+=" -Wl,-rpath=${STAGE3_ROOT}/usr/${libdir}"
 	unset CC CXX
 
 	emerge_pkgs() {
@@ -2450,8 +2491,13 @@ bootstrap_stage3() {
 	fi
 
 	# coreutils comes in later, but need env for shebangs using it
-	[[ -x "${STAGE3_ROOT}"/usr/bin/env ]] || \
-		ln -s "${STAGE1_ROOT}"/usr/bin/env "${STAGE3_ROOT}"/usr/bin/env
+	if [[ ! -x "${STAGE3_ROOT}"/usr/bin/env ]] ; then
+		if [[ -x "${STAGE1_ROOT}"/usr/bin/env ]] ; then
+			ln -s "${STAGE1_ROOT}"/usr/bin/env "${STAGE3_ROOT}"/usr/bin/env
+		elif [[ -x /usr/bin/env ]] ; then
+			ln -s /usr/bin/env "${STAGE3_ROOT}"/usr/bin/env
+		fi
+	fi
 
 	if is-rap ; then
 		# We need ${STAGE3_ROOT}/usr/bin/perl to merge glibc.
@@ -2482,13 +2528,15 @@ bootstrap_stage3() {
 		# Tell dynamic loader the path of libgcc_s.so of stage2
 		if [[ ! -f "${STAGE3_ROOT}"/etc/ld.so.conf.d/stage2.conf ]]; then
 			mkdir -p "${STAGE3_ROOT}"/etc/ld.so.conf.d
-			dirname "$(gcc -print-libgcc-file-name)" \
-				> "${STAGE3_ROOT}"/etc/ld.so.conf.d/stage2.conf
+			{
+				dirname "$(gcc -print-libgcc-file-name)"
+			} > "${STAGE3_ROOT}"/etc/ld.so.conf.d/stage2.conf
 		fi
 
+		# we basically have a broken compiler at this point, but since
+		# glibc isn't going to link against anything, that's OK for now
 		pkgs=(
 			sys-devel/gnuconfig
-			sys-apps/baselayout
 			app-portage/elt-patches
 			sys-kernel/linux-headers
 			sys-libs/glibc
@@ -2500,6 +2548,31 @@ bootstrap_stage3() {
 			rm "${STAGE3_ROOT}"/usr/bin/perl
 		grep -q 'esac' "${STAGE3_ROOT}"/usr/bin/rsync && \
 			rm "${STAGE3_ROOT}"/usr/bin/rsync
+
+		# continue from here without RPATH, but using our own interp
+		# (ld.so from glibc above) to point the way
+		local dl
+		for dl in "${STAGE3_ROOT}/${libdir}"/ld*.so.[0-9] ; do
+			case "${dl}" in
+				*/ld-lsb-*)
+					continue
+					;;
+				*)
+					RAP_DLINKER=${dl}
+					;;
+			esac
+		done
+		if [[ ! -e ${RAP_DLINKER} ]] ; then
+			eerror "RAP linker '${RAP_DLINKER}' does not exist, FAIL!!!"
+			exit 1
+		fi
+
+		export CPPFLAGS="--sysroot=${STAGE3_ROOT}"
+		export LDFLAGS="-Wl,--dynamic-linker=${RAP_DLINKER}"
+		# make sure these flags are used even in places that
+		# ignore/strip CPPFLAGS/LDFLAGS
+		export CC="gcc ${CPPFLAGS} ${LDFLAGS}"
+		export CXX="g++ ${CPPFLAGS} ${LDFLAGS}"
 
 		# sys-apps/baselayout will install a dummy openrc-run wrapper
 		# for any package that installs an init.d script, like rsync and
@@ -2513,23 +2586,6 @@ bootstrap_stage3() {
 			chmod +x "${STAGE3_ROOT}"/sbin/openrc-run
 		fi
 
-		pkgs=(
-			sys-devel/binutils-config
-			sys-libs/zlib
-			app-arch/xz-utils
-			"${linker_pkgs[@]}"
-		)
-		# use the new dynamic linker in place of rpath from now on.
-		RAP_DLINKER=$(echo "${STAGE3_ROOT}/$(get_libdir)"/ld*.so.[0-9] | \
-			sed s"!${STAGE3_ROOT}/$(get_libdir)/ld-lsb.*!!")
-		export CPPFLAGS="--sysroot=${STAGE3_ROOT}"
-		export LDFLAGS="-Wl,--dynamic-linker=${RAP_DLINKER}"
-		# make sure these flags are used even in places that ignore/strip CPPFLAGS/LDFLAGS
-		export CC="gcc ${CPPFLAGS} ${LDFLAGS}"
-		export CXX="g++ ${CPPFLAGS} ${LDFLAGS}"
-		BOOTSTRAP_RAP=yes \
-		pre_emerge_pkgs --nodeps "${pkgs[@]}" || return 1
-
 		# avoid circular deps with sys-libs/pam, bug#712020
 		pkgs=(
 			sys-apps/attr
@@ -2538,7 +2594,12 @@ bootstrap_stage3() {
 			app-arch/bzip2
 			dev-lang/perl
 			sys-libs/libxcrypt
+			sys-devel/binutils-config
+			sys-libs/zlib
+			app-arch/xz-utils
+			"${linker_pkgs[@]}"
 		)
+
 		BOOTSTRAP_RAP=yes \
 		USE="${USE} -pam" \
 		pre_emerge_pkgs --nodeps "${pkgs[@]}" || return 1
@@ -2546,6 +2607,8 @@ bootstrap_stage3() {
 		# remove stage2 ld so that stage3 ld is used by stage2 gcc.
 		[[ -f ${STAGE2_ROOT}/usr/${CHOST}/bin/ld ]] && \
 			mv "${STAGE2_ROOT}/usr/${CHOST}/bin"/ld{,.stage2}
+
+		einfo "RAP installed glibc and linker"
 	else
 		# make libgcc_s.so.1 from stage2 available while we build the
 		# new toolchain
@@ -2557,7 +2620,6 @@ bootstrap_stage3() {
 			app-portage/elt-patches
 			app-arch/xz-utils
 			sys-apps/sed
-			sys-apps/baselayout
 			sys-devel/m4
 			sys-devel/flex
 			sys-devel/binutils-config
@@ -2566,6 +2628,8 @@ bootstrap_stage3() {
 		)
 
 		pre_emerge_pkgs --nodeps "${pkgs[@]}" || return 1
+
+		einfo "installed linker"
 	fi
 
 	# Clang unconditionally requires python, the eclasses are really not
@@ -2576,12 +2640,17 @@ bootstrap_stage3() {
 	# in addition, avoid collisions
 	rm -Rf "${STAGE1_ROOT}/usr/lib/python${pyver}/site-packages/clang"
 
+	# get rid of gcc/binutils bootstrap workaround from stage 2
+	rm -f "${STAGE1_ROOT}"/etc/portage/profile/package.use.{mask,force}/prefix-guest
+
 	# Try to get ourself out of the mud, bug #575324
 	EXTRA_ECONF="--disable-compiler-version-checks $(rapx '--disable-lto --disable-bootstrap')" \
 	GCC_MAKE_TARGET="$(rapx all)" \
 	MYCMAKEARGS="-DCMAKE_USE_SYSTEM_LIBRARY_LIBUV=OFF" \
 	PYTHON_COMPAT_OVERRIDE="python${pyver}" \
 	pre_emerge_pkgs --nodeps "${compiler_pkgs[@]}" || return 1
+
+	einfo "installed compiler"
 
 	if [[ ${CHOST}:${DARWIN_USE_GCC} == *-darwin*:0 ]] ; then
 		# At this point our libc++abi.dylib is dynamically linked to
@@ -2610,9 +2679,12 @@ bootstrap_stage3() {
 
 	# Undo libgcc_s.so path of stage2
 	# Now we have the compiler right there
+	einfo "undoing compiler tweaks, we're finally on our own from here!"
 	unset LD_LIBRARY_PATH CC CXX CPPFLAGS LDFLAGS
-
 	rm -f "${STAGE3_ROOT}"/etc/ld.so.conf.d/stage2.conf
+	# ensure we activate the compiler and linker too
+	gcc-config -f 1
+	binutils-config 1
 
 	# need special care, it depends on texinfo, #717786
 	pre_emerge_pkgs --nodeps sys-apps/gawk || return 1
@@ -2661,31 +2733,23 @@ bootstrap_stage3() {
 	EPREFIX="${STAGE3_ROOT}" \
 	"${STAGE1_ROOT}"/usr/lib/portage/bin/env-update
 
-	# For grep we need to do a little workaround as we might use llvm-3.4
-	# here, which doesn't necessarily grok the system headers on newer
-	# OSX, confusing the buildsystem
-	ac_cv_c_decl_report=warning \
-	TIME_T_32_BIT_OK=yes \
-	pre_emerge_pkgs "" "sys-apps/grep" || return 1
-
 	pkgs=(
+		sys-apps/grep
 		sys-apps/coreutils
 		sys-apps/file
 		virtual/os-headers
 		sys-devel/gettext
 		sys-apps/portage
 		sys-apps/gentoo-functions
+		dev-build/make  # mostly for RAP, so it uses ld.so trick from stage3
 	)
 
 	pre_emerge_pkgs "" "${pkgs[@]}" || return 1
 
+	einfo "installed Portage"
+
 	# Switch to the proper portage.
 	hash -r
-
-	# remove stage2+1 from PATH */
-	rm -f "${STAGE3_ROOT}"/etc/env.d/{10stage3,98stage2}
-	EPREFIX="${STAGE3_ROOT}" \
-	"${STAGE1_ROOT}"/usr/lib/portage/bin/env-update
 
 	# Update the portage tree.
 	estatus "updating Portage tree"
@@ -2707,9 +2771,16 @@ bootstrap_stage3() {
 	estatus "emerge ${eflags[*]}"
 	emerge --color n -v "${eflags[@]}" || return 1
 
+	# remove stage3+2+1 from PATH now we have @system proper */
+	rm -f "${STAGE3_ROOT}"/etc/env.d/{10stage3,98stage2}
+	"${STAGE3_ROOT}"/usr/bin/env-update
+
+	einfo "removed reliance on previous bootstrap stages"
+
 	# gcc no longer depends on sys-devel/binutils which means it is to
 	# be depcleaned at this point, quite strange, but to prevent this
 	# from happening, add to the worldfile #936629#c5
+	estatus "emerge binutils"
 	emerge --color n --noreplace sys-devel/binutils
 
 	# re-emerge anything hopefully not running into circular deps
@@ -2733,7 +2804,7 @@ bootstrap_stage3() {
 
 bootstrap_stage3_log() {
 	cat <<-EOF >> "${STAGE3_ROOT}"/stage3.log
-======================= stage 2 -- $(date -u +%Y-%m-%dT%H:%M:%SZ) =======================
+======================= stage 3 -- $(date -u +%Y-%m-%dT%H:%M:%SZ) =======================
 CHOST:       ${CHOST}
 IDENT:       ${CHOST_IDENTIFY}
 EPREFIX:     ${EPREFIX}
