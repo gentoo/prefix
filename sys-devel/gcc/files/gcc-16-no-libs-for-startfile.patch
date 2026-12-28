@@ -1,0 +1,15 @@
+* do not generate multilib paths, since adding those dirs, e.g.
+  /usr/lib/amd64 or /usr/lib64, screws up Prefix badly (in %D)
+  see also: http://article.gmane.org/gmane.linux.gentoo.alt/3575
+
+--- a/gcc/gcc.cc
++++ b/gcc/gcc.cc
+@@ -6349,7 +6349,7 @@
+ 	      info.separate_options = false;
+ 	      info.realpaths = false;
+ 
+-	      for_each_path (&startfile_prefixes, true, 0, info);
++	      for_each_path (&startfile_prefixes, false, 0, info);
+ 	    }
+ 	    break;
+ 
