@@ -34,7 +34,7 @@ elif [[ -z ${TOOLCHAIN_USE_GIT_PATCHES} ]] ; then
 fi
 
 # use alternate source for Apple M1 (also works for x86_64)
-DARWIN_PATCH="${PN}-16.2.1-arm64-darwin.patch"
+DARWIN_PATCH="${PN}-16.2.1-arm64-darwin-r1.patch"
 SRC_URI+=" elibc_Darwin? ( http://dev.gentoo.org/~grobian/distfiles/${DARWIN_PATCH}.xz )"
 
 if [[ ${CATEGORY} != cross-* ]] ; then
