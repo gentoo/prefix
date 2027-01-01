@@ -372,9 +372,8 @@ bootstrap_profile() {
 			esac
 			profile="prefix/darwin/macos/$((rev - 9)).0/${arch}"
 			;;
-		*64-apple-darwin2[56789])
+		*64-apple-darwin2[56])
 			# Tahoe is    26.0  darwin25
-			# Golden Gate 27.0  darwin26
 			rev=${CHOST##*darwin}
 			case ${CHOST%%-*} in
 				x86_64)  arch=x64    ;;
@@ -382,6 +381,16 @@ bootstrap_profile() {
 				*)       arch=error  ;;
 			esac
 			profile="prefix/darwin/macos/$((rev + 1)).0/${arch}"
+			;;
+		*64-apple-darwin2[789])
+			# Golden Gate 27.0  darwin27
+			rev=${CHOST##*darwin}
+			case ${CHOST%%-*} in
+				x86_64)  arch=x64    ;;
+				arm64)   arch=arm64  ;;
+				*)       arch=error  ;;
+			esac
+			profile="prefix/darwin/macos/$((rev)).0/${arch}"
 			;;
 		i*86-pc-linux-gnu)
 			profile=${profile_linux/ARCH/x86}
