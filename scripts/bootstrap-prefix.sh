@@ -208,7 +208,7 @@ configure_toolchain() {
 					;;
 			esac
 
-			llvm_deps="dev-build/ninja"
+			llvm_deps="app-alternatives/ninja"
 			compiler_stage1="
 				${llvm_deps}
 				llvm-core/compiler-rt
@@ -1910,7 +1910,6 @@ do_emerge_pkgs() {
 			"-fortran"            # gcc
 			"-gdbm"
 			"-nls"
-			"-openssl"            # coreutils
 			"-pcre"
 			"-python"
 			"-qmanifest"          # portage-utils
@@ -2168,9 +2167,15 @@ bootstrap_stage2() {
 		fi
 	fi
 
-	# cmake has some external dependencies which require autoconf, etc.
-	# unless we only build the buildtool, bug #603012
-	echo "dev-build/cmake -server" >> "${STAGE1_ROOT}"/etc/portage/package.use
+	{
+		# cmake has some external dependencies which require autoconf, etc.
+		# unless we only build the buildtool, bug #603012
+		echo "dev-build/cmake -server"
+
+		# similar, if ninja is required, avoid deps (which eventually
+		# get circular) by using samurai instead
+		echo "app-alternatives/ninja -reference samurai"
+	} >> "${STAGE1_ROOT}"/etc/portage/package.use
 
 	# site-specific overrides to be destroyed after --sync
 	mkdir -p "${STAGE1_ROOT}"/etc/portage/profile/package.use.{force,mask}
@@ -2697,6 +2702,11 @@ bootstrap_stage3() {
 
 	# need special care, it depends on texinfo, #717786
 	pre_emerge_pkgs --nodeps sys-apps/gawk || return 1
+
+	# similar, force samurai as ninja implementation to be available
+	# ninja itself causes a circular dep: ninja -> re2c -> ninja
+	USE="-reference samurai" \
+	pre_emerge_pkgs "" app-alternatives/ninja || return 1
 
 	( cd "${STAGE3_ROOT}"/usr/bin && \
 		test ! -e python && rm -f "python${pyver}" )
